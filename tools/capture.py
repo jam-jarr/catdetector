@@ -41,15 +41,21 @@ except ImportError:
 # terminal helpers (single-keypress labels without pressing Enter)
 # --------------------------------------------------------------------------- #
 
+IS_WINDOWS = os.name == "nt"
+
+
 class Cbreak:
-    """Put stdin into cbreak mode, restoring the original settings on exit."""
+    """Put stdin into cbreak mode, restoring the original settings on exit.
+
+    On Windows nothing is needed: msvcrt reads single keys without Enter.
+    """
 
     def __init__(self, enabled):
         self.enabled = enabled and sys.stdin.isatty()
         self.saved = None
 
     def __enter__(self):
-        if self.enabled:
+        if self.enabled and not IS_WINDOWS:
             import termios
             import tty
             self.saved = termios.tcgetattr(sys.stdin.fileno())
@@ -66,10 +72,26 @@ class Cbreak:
 def read_key(timeout):
     if not sys.stdin.isatty():
         return None
+
+    if IS_WINDOWS:
+        import msvcrt
+        deadline = time.time() + timeout
+        while not msvcrt.kbhit():
+            if time.time() >= deadline:
+                return None
+            time.sleep(0.005)
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):      # arrow/function keys send two codes; ignore them
+            msvcrt.getwch()
+            return None
+        if ch == "\x03":                # Ctrl+C
+            raise KeyboardInterrupt
+        return ch.lower()               # works with Caps Lock on, too
+
     r, _, _ = select.select([sys.stdin], [], [], timeout)
     if not r:
         return None
-    return sys.stdin.read(1)
+    return sys.stdin.read(1).lower()
 
 
 # --------------------------------------------------------------------------- #
@@ -112,6 +134,16 @@ def columns_for(schema, nfields):
             names = names[:nfields]
 
     return names
+
+
+def expected_fields(schema):
+    """Number of comma-separated fields a data row must have, or None if unknown."""
+    mode = (schema or {}).get("mode")
+    if mode == "debug":
+        return 3 + int(schema.get("dop", 20)) * int(schema.get("rng", 16))
+    if mode == "report":
+        return 5 + int(schema.get("gates", 16))
+    return None
 
 
 def with_epoch(names):
@@ -175,6 +207,13 @@ def main():
     if args.settle > 0:
         time.sleep(args.settle)
     ser.reset_input_buffer()
+    # Ask the firmware to re-print its #SCHEMA line, so columns are known even
+    # when we attach to a board that is already running (no --reset).
+    try:
+        ser.write(b"?")
+        ser.flush()
+    except Exception:
+        pass
 
     rawf = None
     if args.raw_dump:
@@ -191,6 +230,9 @@ def main():
     file_index = 0
     epoch_anchor = None      # epoch_us = epoch_anchor + ts_us
     prev_ts = None
+    pending = b""            # partial line left over when readline() times out mid-row
+    bad_rows = 0             # rows dropped because their field count was wrong
+    written_paths = []
 
     rows = 0
     started = time.time()
@@ -217,6 +259,7 @@ def main():
             path = out_path
 
         csvf = open(path, "w", newline="", encoding="utf-8")
+        written_paths.append(path)
         writer = csv.writer(csvf)
         writer.writerow(names)
         log(f"[csv] {path}  ({len(names)} columns)")
@@ -281,6 +324,17 @@ def main():
                 if not raw:
                     continue
 
+                # readline() returns a partial line when its timeout expires in
+                # the middle of a (long) debug row. Keep the piece and wait for
+                # the rest instead of treating it as a row of its own.
+                if not raw.endswith(b"\n"):
+                    pending += raw
+                    if len(pending) > 65536:      # garbage with no newline; drop it
+                        pending = b""
+                    continue
+                raw = pending + raw
+                pending = b""
+
                 if rawf:
                     rawf.write(f"{time.time_ns()//1000}\t")
                     rawf.write(raw.decode("utf-8", "replace").rstrip("\r\n"))
@@ -297,7 +351,22 @@ def main():
                 if len(fields) < 3:
                     continue
 
-                if writer is None or len(fields) != nfields or rollover_pending:
+                # Wait briefly for the #SCHEMA line so the CSV gets real column names.
+                if schema is None and writer is None and time.time() - started < 3.0:
+                    continue
+
+                # A row with the wrong number of fields is corrupted (e.g. the
+                # first, cut-off line after opening the port). Drop it -- never
+                # start a new file because of it. New files only on mode change.
+                expected = expected_fields(schema) or nfields
+                if expected is not None and len(fields) != expected:
+                    bad_rows += 1
+                    if bad_rows <= 5 or bad_rows % 100 == 0:
+                        log(f"[warn] dropped malformed row ({len(fields)} fields, "
+                            f"expected {expected}); total dropped={bad_rows}")
+                    continue
+
+                if writer is None or rollover_pending:
                     open_writer(columns_for(schema, len(fields)))
                     rollover_pending = False
                     epoch_anchor = None
@@ -342,7 +411,11 @@ def main():
     # ---- summary ----------------------------------------------------------
     elapsed = time.time() - started
     print()
-    print(f"wrote {rows} rows to {out_path}")
+    print(f"wrote {rows} rows to " + (", ".join(written_paths) or out_path))
+    if len(written_paths) > 1:
+        print("  (more than one file: the firmware mode changed during the capture)")
+    if bad_rows:
+        print(f"dropped {bad_rows} malformed rows")
     if elapsed > 0:
         print(f"elapsed {elapsed:.1f}s  ->  {rows/elapsed:.2f} rows/s")
     if stats:
