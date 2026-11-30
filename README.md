@@ -44,43 +44,85 @@ change `LOG_BAUD` to `460800` in the `.ino` and pass `--baud 460800` to `capture
 
 ---
 
-## 3. STEP 0 — verify the frame format before you trust any data
+## 3. Frame format — confirmed on hardware
 
-> **This is the most important step and it cannot be skipped.**
-> The vendor wiki specifies the debug frame as `AA BF 10 14` + 1280 payload bytes +
-> `FD FC FB FA` (1288 total) but it does **not** say whether the 4-byte cells are
-> `float32` or `uint32`, and it gives no length field. The firmware assumes the wiki
-> layout. A mis-assumption looks like *zero rows captured*, not like bad data.
+Verified from a live capture (`#STAT ok=1775 emit=1775 sync=0 bytes=2286454`):
 
-Open the serial monitor at 921600 and send **`x`** (raw passthrough). You will get:
+| Question | Answer |
+|---|---|
+| Header / tail | `AA BF 10 14` … `FD FC FB FA` — correct |
+| Frame size | **1288 bytes exactly** (`bytes/ok` = 1288.14, `sync=0`) |
+| Cell type | **`uint32` counts**, not `float32` |
+| Frame rate | **4.73 Hz** (211.24 ms), not the 10 Hz the wiki implies |
+| Radar link load | 53% of 115200 — **no frames dropped** |
+
+The original `float32` interpretation produced denormals — the integer `29494` reads as
+`4.133e-41`, because a small integer bit pattern *is* a denormal float. The firmware now
+auto-detects this: if most non-zero cells read as float32 denormals (< 1.18e-38) it
+switches to `uint32` and prints
+
+```
+#DETECT cells=u32 denorm=312/312
+```
+
+Press **`v`** to cycle `auto → f32 → u32` if you ever need to override it.
+
+### What a first capture looks like (bench, sensor on a desk, no target)
+
+Summed over gates, per Doppler bin:
+
+```
+d08     1 054
+d09     6 117
+d10    50 027   <-- peak
+d11    30 264
+d12       992
+everything else < 1 100
+```
+
+Summed over Doppler bins, per range gate:
+
+```
+g00  32 106   \
+g01  47 787    > 72% of ALL energy
+g02   7 800
+g03   2 484
+g04   1 131
+g09-g15   < 200 each
+```
+
+Two conclusions:
+
+1. **Gates 0–1 are antenna coupling, not scene content.** 72% of total energy sits in
+   the first 1.4 m with nothing in the room — the TX/RX leakage predicted earlier.
+   `train_baseline.py` drops gates 0 and 1 by default (`--drop-gates ''` to keep them).
+   If you ceiling-mount at 2.8 m your cat lands near gate 4, and this leakage is an
+   uninformative constant you should divide out, not feed to a model.
+2. **The Doppler axis is almost certainly fftshift'ed, with DC at bin 10.** The lobe is
+   centred on bin 10 with energy at 9 and 11 — the signature of DC at index *N*/2 of an
+   even-length 20-point transform. But the asymmetry (d11 ≈ 0.6·d10, d09 ≈ 0.12·d10) is
+   *not* what pure spectral leakage looks like, so either the scene is drifting slowly
+   or DC sits between bins. **Do not assume it — confirm it** (next subsection).
+
+### Confirming the Doppler axis (2 minutes, before any velocity feature)
+
+1. Debug mode, nobody in the room → note which bin holds the energy (currently 10).
+2. Walk **toward** the sensor → energy shifts to one side.
+3. Walk **away** → it shifts to the other side.
+
+The bin that stays put is DC. That single experiment fixes both the sign convention and
+the DC index, without which no velocity number is interpretable.
+
+### If the framing ever stops parsing
+
+Send **`x`** for a raw hex dump of the byte stream:
 
 ```
 #RAW 12345678 AA BF 10 14 39 8C 2F 3B ...
 ```
 
-Now check three things:
-
-1. **Header** — does every frame start `AA BF 10 14`?
-2. **Frame spacing** — count bytes between consecutive `AA BF 10 14`. If it is 1288,
-   the wiki layout is right. If it is something else, tell me the number — the
-   parser's `DBG_FRAME_SZ` needs to change.
-3. **Tail** — do the 4 bytes before the next header read `FD FC FB FA`?
-
-Then send **`d`** to switch to parsed debug mode. If you get CSV rows, you are good.
-If you get `#STALL ... tail=<hex>` lines instead, the framing is wrong; the hex tail
-shows the last 64 bytes so you can see what the real structure looks like.
-
-### Cell type (`float32` vs `uint32`)
-
-Default is `float32`. Send **`v`** to toggle to `uint32` and compare, or just look at
-the raw hex:
-
-- `float32` small powers look like `39 8C 2F 3B` → ~2.7e-4, exponents in the `3A`–`3F`
-  range in the top byte.
-- `uint32` small counts look like `00 00 00 00`, `0A 00 00 00` (tiny integers).
-
-The `#SCHEMA` line records which interpretation produced the file (`cells=f32` or
-`cells=u32`), and `capture.py` puts it in the column header for you.
+Check the header, the byte spacing between headers, and the 4 bytes before the next
+header. `#STALL ... tail=<hex>` lines show the last 64 bytes when no frame validates.
 
 ---
 
@@ -133,31 +175,26 @@ row split will report accuracy far above what you will actually get live.
 
 ---
 
-## 5. Bandwidth budget — why debug mode is tight
+## 5. Bandwidth budget — this turned out to be a non-issue
 
-| | Report mode | Debug mode |
+| | Report mode | Debug mode (**measured**) |
 |---|---|---|
 | Payload per frame | 45 B | 1,288 B |
-| On the wire @ ~10 Hz | 450 B/s | 12,880 B/s |
-| Radar link capacity @ 115200 | 11,520 B/s | 11,520 B/s |
-| Utilisation | 3.9% | **112%** |
-| CSV text (320 cells, `%.4g`) | ~200 B | ~3,000 B |
-| CSV @ ~9 Hz | ~1.8 kB/s | **~27 kB/s** |
-| Log link capacity @ 921600 | 92 kB/s | 92 kB/s |
+| Frame rate | 10 Hz (nominal) | **4.73 Hz** (211.24 ms) |
+| Radar link load @ 115200 | 450 B/s (3.9%) | 6,095 B/s (**53%**) |
+| CSV text per frame | ~200 B | ~1,100 B (`uint32`) |
+| CSV load @ 921600 | ~2 kB/s | ~5.2 kB/s (**6%**) |
 
-Two consequences, both of them hardware facts rather than bugs:
+The earlier worry that debug mode would overrun the 115200 radar link assumed the wiki's
+10 Hz figure. The measured debug rate is **4.73 Hz** — about half of 10 Hz, consistent
+with one 20-chirp RDMAP taking 20 × 10.56 ms — so the link sits at ~53% and `sync=0`
+confirms nothing is being dropped.
 
-1. **The radar link cannot carry 10 Hz of debug frames at 115200.** Expect roughly 10%
-   frame loss, and possibly more. Watch `#STAT ... sync=<n>` — `sync` counts frames
-   discarded on a bad tail, i.e. bytes lost to overrun. `ok` is valid frames received.
-   The `frame` column is a monotonic counter of *received* frames, so gaps in it are
-   real drops and you can detect them in analysis.
-2. **The log link must run at ≥460800.** At 921600 the CSV stream uses about 30% of the
-   link. If you want to be safe, use the stride keys (`2`…`9`) to log every Nth frame.
+Consequence: **921600 is no longer strictly required.** 460800 has ample headroom at
+this rate. Just keep `LOG_BAUD` in the firmware and `--baud` in `capture.py` in sync.
 
-If drop rate turns out to be unacceptable for training, the options are: log only
-every 2nd frame (halves the CSV, does nothing for the radar link), or accept it — a
-10% random frame drop does not hurt a windowed classifier much.
+The `frame` column is a monotonic counter of *received* frames, so any gap in it is a
+real drop. Watch `#STAT ... sync=<n>` (bad-tail discards) and `ok` (valid frames).
 
 ---
 
@@ -175,9 +212,12 @@ ts_us, epoch_us, frame, label, d0g0, d0g1, ... d0g15, d1g0, ... d19g15
   Anchor jitter is a few ms.
 - `frame` — count of validated frames received. Gaps ⇒ dropped frames.
 - `label` — active label code (see table above).
-- `d<bin>g<gate>` — one RDMAP cell. `bin` 0–19 is Doppler, `gate` 0–15 is range.
-  Gate length is 0.70 m, so gate *g* is roughly *g* × 0.7 m. Bin ordering and
-  velocity scaling are unverified — see §8.
+- `d<bin>g<gate>` — one RDMAP cell, an **unsigned integer count** (0 for empty cells,
+  up to ~30,000 for the strong returns at gates 0–1). It is a squared amplitude, so it
+  spans several orders of magnitude — transform before modelling (`log1p` is the
+  default in `train_baseline.py`). `bin` 0–19 is Doppler, `gate` 0–15 is range.
+  Gate length is 0.70 m, so gate *g* is roughly *g* × 0.7 m. Doppler ordering and
+  velocity scaling are still unconfirmed — see §8.
 
 ### Report mode (`--` press `r`; `#SCHEMA ... mode=report`)
 
@@ -198,9 +238,16 @@ frame.
 python3 tools/train_baseline.py captures/*.csv --window 10 --model logreg
 ```
 
-Per 10-frame (~1 s) window it computes temporal **mean** and **std** for each of the 320
-cells → 640 features, then trains a logistic regression with a **time-ordered** split.
-The point is to answer one question: *is there separable structure here at all?*
+Per 10-frame window it computes temporal **mean** and **std** per cell → features, then
+trains a logistic regression with a **time-ordered** split. At the measured 4.73 Hz a
+10-frame window is **2.1 s**, not 1 s. The run prints the actual frame period and window
+duration so there is no guesswork.
+
+Defaults worth knowing:
+
+- `--drop-gates 0,1` — excludes the antenna-coupling bins (72% of raw energy).
+- `--transform log1p` — compresses the 0…30,000 dynamic range of the counts.
+- `--drop-gates ''` — keep everything, if you want to see the difference for yourself.
 
 If accuracy is near chance for cat-vs-human, do not add model capacity — go back and
 check mounting geometry and whether normalisation is destroying the amplitude
@@ -212,39 +259,41 @@ Offline annotation by timestamp (no live labelling) is supported — pass
 
 ---
 
-## 8. Known unknowns (from the vendor documentation)
+## 8. Known unknowns — status
 
-These are flagged deliberately. The spec sheet is thin in exactly the places that
-matter, so treat each as a measurement task, not a bug report:
+Resolved against hardware: **(1) cell type** is `uint32`, **(2) debug frame rate** is
+4.73 Hz.
 
-1. **Cell type in the RDMAP** — "4 (square of the amplitude)" is ambiguous. Toggle with `v`.
-2. **Debug frame rate** — the wiki says 100 ms refresh but that is stated for normal
-   mode. If debug mode streams slower, the link is fine; if it streams faster, drops scale up.
-3. **Doppler axis calibration** — nothing states the chirp repetition interval, so the
-   velocity scale of bins 0–19 is unknown. Fit it once by walking at a measured speed
-   parallel to the sensor and watching which bin lights up. Until then, treat bins as
-   ordinal, not physical m/s.
-4. **Bin 9/10 or 0/19 ordering** — FFT output may be fftshifted (negative velocities
-   first) or not. A known-speed test tells you immediately, and it decides whether bins
-   are symmetric about a centre bin or about bin 0.
-5. **Whether energies are AGC-normalised or noise-floor-subtracted** — if so, absolute
+Still open, treat as measurement tasks rather than bugs:
+
+1. **Doppler axis calibration** — the chirp repetition interval is unstated, so the
+   velocity scale of bins 0–19 is unknown. If the 20 chirps evenly fill the 211.24 ms
+   frame then T_c = 10.56 ms, which would give v_max ≈ ±0.29 m/s and Δv ≈ 0.029 m/s —
+   a narrow, fine-grained axis, which is what a *micro-motion* sensor wants. But a
+   walking human (~1.4 m/s) would then alias badly, so verify before trusting it.
+2. **DC bin index and sign convention** — §3 argues DC is at bin 10 (fftshift'ed), but
+   the lobe asymmetry does not fit pure leakage. Two-minute test in §3 settles it.
+3. **Whether energies are AGC-normalised or noise-floor-subtracted** — if so, absolute
    amplitude carries no RCS information and you must rely on structure rather than
-   magnitude. Compare an empty room against a static object to find out.
-6. **Whether the `0x12` mode setting survives a power cycle** — the firmware re-sends it
+   magnitude. Compare an empty room with a still object in the beam.
+4. **Whether the `0x12` mode setting survives a power cycle** — the firmware re-sends it
    on every boot because it almost certainly does not.
-7. **`OT2` in debug mode** — almost certainly reflects an internal algorithm that is not
+5. **`OT2` in debug mode** — almost certainly reflects an internal algorithm that is not
    running. Do not use it as a cross-check without verifying.
 
 ---
 
 ## 9. Suggested next steps
 
-1. Flash, send `x`, confirm the 1288-byte framing (§3). **Do this first.**
-2. Record the empty-room baseline and confirm noise floor behaviour.
-3. Do a known-speed walk to calibrate the Doppler axis.
-4. Record the scenario matrix in §4 with live labels.
-5. Run `train_baseline.py`. If separable → move on to a small CNN over the 20×16 grid
+1. ~~Confirm framing~~ — done: 1288 B, `sync=0`, cells are `uint32` (§3).
+2. **Confirm the DC bin** with the toward/away walk in §3. Do this before any feature
+   engineering that involves velocity.
+3. Record the empty-room baseline at the **final mounting height** — gates 0–1 behave
+   differently once the antenna has a real look-down geometry instead of a desk.
+4. Do a known-speed walk to calibrate the Doppler axis in m/s.
+5. Record the scenario matrix in §4 with live labels.
+6. Run `train_baseline.py`. If separable → move on to a small CNN over the 20×16 grid
    (the 2-D structure is exactly what a CNN is good at, and it is small enough for
    on-device inference later if you want it).
-6. If *not* separable, the amplitude-only ceiling has been reached and the remaining
+7. If *not* separable, the amplitude-only ceiling has been reached and the remaining
    lever is geometry (mounting height / look-down angle), not signal processing.

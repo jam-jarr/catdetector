@@ -1,0 +1,9 @@
+[project]
+name = "catdetector-tools"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=1.24",
+    "pyserial>=3.5",
+    "scikit-learn>=1.3",
+]

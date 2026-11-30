@@ -113,10 +113,14 @@ static uint8_t  label        = LBL_UNLABELED;
 static uint32_t stride       = 1;
 static uint32_t strideCount  = 0;
 static bool     paused       = false;
-static bool     cellsAreF32  = true;
+static bool     cellsAreF32  = false;  /* resolved interpretation (u32 is the truth here) */
+static bool     cellAuto     = true;   /* keep auto-detecting until the user overrides */
+static bool     cellDetected = false;
+static uint8_t  cellDetectTries = 0;
 
 static int64_t  lastFrameUs  = 0;
 static int64_t  lastStatUs   = 0;
+static uint32_t lastStatFrames = 0;
 static uint32_t rxFrames     = 0;   /* every validated frame, pre-filter */
 static uint32_t emitted      = 0;
 static uint32_t syncLosses   = 0;
@@ -200,9 +204,11 @@ static const char *modeName(LogMode m) {
 }
 
 static void emitSchema() {
+    const char *cellStr = cellAuto ? (cellDetected ? (cellsAreF32 ? "f32" : "u32") : "auto")
+                                   : (cellsAreF32 ? "f32" : "u32");
     if (mode == LM_DEBUG) {
         emitComment("SCHEMA dev=hmmd mode=debug dop=%d rng=%d ts=us cells=%s",
-                    DOP_BINS, RNG_GATES, cellsAreF32 ? "f32" : "u32");
+                    DOP_BINS, RNG_GATES, cellStr);
     } else if (mode == LM_REPORT) {
         emitComment("SCHEMA dev=hmmd mode=report gates=%d ts=us cells=u16", RNG_GATES);
     } else {
@@ -279,9 +285,42 @@ static void dbgResync() {
     dbgLen = keep;
 }
 
+/*
+ * The vendor wiki says each cell is "4 (square of the amplitude)" without
+ * stating the type. On real hardware these are unsigned integers: interpreting
+ * them as float32 yields denormals (< 1.18e-38), e.g. 29494 reads as 4.133e-41.
+ * Detect that automatically so the wrong interpretation cannot silently ship.
+ */
+static void detectCells() {
+    if (!cellAuto || cellDetected) return;
+    if (cellDetectTries > 40) { cellDetected = true; return; }
+
+    const uint8_t *p = dbgFrame + 4;
+    int nonzero = 0, denorm = 0;
+    for (int c = 0; c < CELLS; c++) {
+        uint32_t u;
+        memcpy(&u, p + c * 4, 4);
+        if (u == 0) continue;
+        float f;
+        memcpy(&f, &u, 4);
+        nonzero++;
+        if (fabsf(f) < 1.17549435e-38f) denorm++;   /* denormal => int bit pattern */
+    }
+
+    /* Too sparse to judge; wait for a frame with real content. */
+    if (nonzero < CELLS / 8) { cellDetectTries++; return; }
+
+    cellDetected = true;
+    cellsAreF32  = (denorm * 2 < nonzero);
+    emitComment("DETECT cells=%s denorm=%d/%d",
+                cellsAreF32 ? "f32" : "u32", denorm, nonzero);
+    emitSchema();
+}
+
 static void onDebugFrame(int64_t ts) {
     rxFrames++;
     lastFrameUs = ts;
+    detectCells();
 
     bool want = !paused;
     if (want && stride > 1) {
@@ -407,10 +446,13 @@ static void feedRawByte(uint8_t b) {
 /* ----------------------------------------------------------- diagnostics */
 
 static void emitStats(int64_t now) {
+    int64_t dt = now - lastStatUs;
+    double fps = dt > 0 ? (double)(rxFrames - lastStatFrames) * 1000000.0 / (double)dt : 0.0;
+    lastStatFrames = rxFrames;
     lastStatUs = now;
-    emitComment("STAT ok=%lu emit=%lu sync=%lu bytes=%lu retry=%lu up=%lldms",
+    emitComment("STAT ok=%lu emit=%lu sync=%lu fps=%.2f bytes=%lu retry=%lu up=%lldms",
                 (unsigned long)rxFrames, (unsigned long)emitted,
-                (unsigned long)syncLosses, (unsigned long)radarBytes,
+                (unsigned long)syncLosses, fps, (unsigned long)radarBytes,
                 (unsigned long)retries, (long long)(now / 1000));
 }
 
@@ -441,6 +483,10 @@ static void switchMode(LogMode m) {
     retries = 0;
     gaveUp = false;
     strideCount = 0;
+    if (cellAuto) {
+        cellDetected = false;
+        cellDetectTries = 0;
+    }
 
     if (m == LM_DEBUG) {
         sendRadarMode(RADAR_MODE_DEBUG);
@@ -479,7 +525,20 @@ static void handleCommands() {
                 break;
 
             case 'v':
-                cellsAreF32 = !cellsAreF32;
+                /* cycle: auto -> f32 -> u32 -> auto */
+                if (cellAuto) {
+                    cellAuto = false;
+                    cellsAreF32 = true;
+                } else if (cellsAreF32) {
+                    cellsAreF32 = false;
+                } else {
+                    cellAuto = true;
+                    cellDetected = false;
+                    cellDetectTries = 0;
+                    cellsAreF32 = false;
+                }
+                emitComment("CELLMODE %s", cellAuto ? "auto"
+                                 : (cellsAreF32 ? "f32" : "u32"));
                 emitSchema();
                 break;
 
@@ -517,6 +576,7 @@ void setup() {
 
     lastFrameUs = esp_timer_get_time();
     lastStatUs  = lastFrameUs;
+    lastStatFrames = rxFrames;
 }
 
 /* ------------------------------------------------------------------- loop */
