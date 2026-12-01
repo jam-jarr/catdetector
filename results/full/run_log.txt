@@ -1,0 +1,108 @@
+cat.csv                     1196 frames   252.4 s  {'label0': 8, 'empty': 672, 'human': 39, 'cat': 477}
+empty.csv                    172 frames    36.1 s  {'label0': 11, 'empty': 161}
+human.csv                    200 frames    42.0 s  {'empty': 17, 'human': 183}
+human2.csv                   342 frames    72.0 s  {'label0': 3, 'empty': 153, 'human': 186}
+multi.csv                    605 frames   192.0 s  {'label0': 6, 'empty': 449, 'human': 94, 'cat': 56}
+prev\cat_session2.csv        467 frames    98.4 s  {'label0': 5, 'empty': 254, 'human': 112, 'cat': 88, 'label4': 8}
+prev\cat_session_1.csv       180 frames    37.8 s  {'label0': 34, 'empty': 105, 'human': 41}
+prev\session_part1.csv       413 frames    87.0 s  {'label0': 6, 'empty': 252, 'cat': 155}
+
+windows (10 frames, hop 5): empty=371, human=114, cat=141  from 8 recordings
+zero-velocity Doppler bin (from empty windows): 10
+
+=== 3-class (empty/human/cat)  (balanced-accuracy chance level = 0.33) ===
+  cells, drop gates 0-1 (train_baseline)   logreg  bal.acc 0.499  macroF1 0.484  recall empty=0.77 human=0.55 cat=0.18
+  cells, drop gates 0-1 (train_baseline)   rf      bal.acc 0.502  macroF1 0.466  recall empty=0.69 human=0.68 cat=0.14
+  cells, drop gates 0-1 (train_baseline)   gboost  bal.acc 0.482  macroF1 0.460  recall empty=0.74 human=0.55 cat=0.15
+  cells, drop gates 0-1 (train_baseline)   svm     bal.acc 0.493  macroF1 0.473  recall empty=0.80 human=0.57 cat=0.11
+  cells, drop gate 0 only                  logreg  bal.acc 0.513  macroF1 0.493  recall empty=0.77 human=0.60 cat=0.18
+  cells, drop gate 0 only                  rf      bal.acc 0.488  macroF1 0.453  recall empty=0.65 human=0.67 cat=0.14
+  cells, drop gate 0 only                  gboost  bal.acc 0.461  macroF1 0.445  recall empty=0.67 human=0.52 cat=0.19
+  cells, drop gate 0 only                  svm     bal.acc 0.505  macroF1 0.481  recall empty=0.80 human=0.61 cat=0.11
+  cells, all gates                         logreg  bal.acc 0.496  macroF1 0.477  recall empty=0.70 human=0.59 cat=0.21
+  cells, all gates                         rf      bal.acc 0.487  macroF1 0.453  recall empty=0.63 human=0.66 cat=0.17
+  cells, all gates                         gboost  bal.acc 0.459  macroF1 0.443  recall empty=0.65 human=0.53 cat=0.20
+  cells, all gates                         svm     bal.acc 0.495  macroF1 0.478  recall empty=0.73 human=0.60 cat=0.16
+  physics (88 features)                    logreg  bal.acc 0.526  macroF1 0.498  recall empty=0.55 human=0.68 cat=0.35
+  physics (88 features)                    rf      bal.acc 0.520  macroF1 0.495  recall empty=0.65 human=0.68 cat=0.22
+  physics (88 features)                    gboost  bal.acc 0.526  macroF1 0.507  recall empty=0.71 human=0.68 cat=0.18
+  physics (88 features)                    svm     bal.acc 0.488  macroF1 0.452  recall empty=0.57 human=0.67 cat=0.23
+
+=== empty vs occupied  (balanced-accuracy chance level = 0.50) ===
+  cells, drop gates 0-1 (train_baseline)   logreg  bal.acc 0.655  macroF1 0.656  recall empty=0.73 occupied=0.58
+  cells, drop gates 0-1 (train_baseline)   rf      bal.acc 0.673  macroF1 0.668  recall empty=0.67 occupied=0.68
+  cells, drop gates 0-1 (train_baseline)   gboost  bal.acc 0.692  macroF1 0.685  recall empty=0.67 occupied=0.71
+  cells, drop gates 0-1 (train_baseline)   svm     bal.acc 0.702  macroF1 0.705  recall empty=0.80 occupied=0.60
+  cells, drop gate 0 only                  logreg  bal.acc 0.652  macroF1 0.653  recall empty=0.73 occupied=0.58
+  cells, drop gate 0 only                  rf      bal.acc 0.659  macroF1 0.644  recall empty=0.59 occupied=0.73
+  cells, drop gate 0 only                  gboost  bal.acc 0.648  macroF1 0.636  recall empty=0.59 occupied=0.71
+  cells, drop gate 0 only                  svm     bal.acc 0.678  macroF1 0.680  recall empty=0.77 occupied=0.59
+  cells, all gates                         logreg  bal.acc 0.634  macroF1 0.632  recall empty=0.68 occupied=0.59
+  cells, all gates                         rf      bal.acc 0.649  macroF1 0.634  recall empty=0.57 occupied=0.73
+  cells, all gates                         gboost  bal.acc 0.641  macroF1 0.627  recall empty=0.57 occupied=0.71
+  cells, all gates                         svm     bal.acc 0.673  macroF1 0.667  recall empty=0.66 occupied=0.68
+  physics (88 features)                    logreg  bal.acc 0.653  macroF1 0.644  recall empty=0.62 occupied=0.69
+  physics (88 features)                    rf      bal.acc 0.687  macroF1 0.674  recall empty=0.63 occupied=0.75
+  physics (88 features)                    gboost  bal.acc 0.685  macroF1 0.678  recall empty=0.67 occupied=0.70
+  physics (88 features)                    svm     bal.acc 0.666  macroF1 0.642  recall empty=0.54 occupied=0.80
+
+=== cat vs human  (balanced-accuracy chance level = 0.50) ===
+  cells, drop gates 0-1 (train_baseline)   logreg  bal.acc 0.617  macroF1 0.608  recall human=0.70 cat=0.53
+  cells, drop gates 0-1 (train_baseline)   rf      bal.acc 0.600  macroF1 0.587  recall human=0.71 cat=0.49
+  cells, drop gates 0-1 (train_baseline)   gboost  bal.acc 0.546  macroF1 0.541  recall human=0.59 cat=0.50
+  cells, drop gates 0-1 (train_baseline)   svm     bal.acc 0.573  macroF1 0.559  recall human=0.69 cat=0.45
+  cells, drop gate 0 only                  logreg  bal.acc 0.629  macroF1 0.619  recall human=0.72 cat=0.54
+  cells, drop gate 0 only                  rf      bal.acc 0.575  macroF1 0.558  recall human=0.71 cat=0.44
+  cells, drop gate 0 only                  gboost  bal.acc 0.573  macroF1 0.565  recall human=0.65 cat=0.50
+  cells, drop gate 0 only                  svm     bal.acc 0.571  macroF1 0.555  recall human=0.70 cat=0.44
+  cells, all gates                         logreg  bal.acc 0.625  macroF1 0.616  recall human=0.71 cat=0.54
+  cells, all gates                         rf      bal.acc 0.560  macroF1 0.542  recall human=0.70 cat=0.42
+  cells, all gates                         gboost  bal.acc 0.577  macroF1 0.568  recall human=0.66 cat=0.50
+  cells, all gates                         svm     bal.acc 0.563  macroF1 0.547  recall human=0.69 cat=0.43
+  physics (88 features)                    logreg  bal.acc 0.649  macroF1 0.639  recall human=0.74 cat=0.56
+  physics (88 features)                    rf      bal.acc 0.594  macroF1 0.579  recall human=0.72 cat=0.47
+  physics (88 features)                    gboost  bal.acc 0.641  macroF1 0.631  recall human=0.73 cat=0.55
+  physics (88 features)                    svm     bal.acc 0.588  macroF1 0.569  recall human=0.74 cat=0.44
+
+--- BEST for 3-class (empty/human/cat): physics (88 features) + gboost  (balanced accuracy 0.526)
+              precision    recall  f1-score   support
+
+       empty       0.75      0.71      0.73       371
+       human       0.53      0.68      0.60       114
+         cat       0.20      0.18      0.19       141
+
+    accuracy                           0.59       626
+   macro avg       0.50      0.53      0.51       626
+weighted avg       0.59      0.59      0.59       626
+confusion matrix (rows = true, cols = predicted), order = empty, human, cat
+[[263  30  78]
+ [  9  78  27]
+ [ 77  38  26]]
+
+--- BEST for empty vs occupied: cells, drop gates 0-1 (train_baseline) + svm  (balanced accuracy 0.702)
+              precision    recall  f1-score   support
+
+       empty       0.75      0.80      0.77       371
+    occupied       0.68      0.60      0.64       255
+
+    accuracy                           0.72       626
+   macro avg       0.71      0.70      0.71       626
+weighted avg       0.72      0.72      0.72       626
+confusion matrix (rows = true, cols = predicted), order = empty, occupied
+[[297  74]
+ [101 154]]
+
+--- BEST for cat vs human: physics (88 features) + logreg  (balanced accuracy 0.649)
+              precision    recall  f1-score   support
+
+       human       0.58      0.74      0.65       114
+         cat       0.72      0.56      0.63       141
+
+    accuracy                           0.64       255
+   macro avg       0.65      0.65      0.64       255
+weighted avg       0.66      0.64      0.64       255
+confusion matrix (rows = true, cols = predicted), order = human, cat
+[[84 30]
+ [62 79]]
+
+saved: results/full/evaluation_summary.txt, avg_map_per_class.png, range_profile_per_class.png, confusion_matrices.png

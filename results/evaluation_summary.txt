@@ -1,0 +1,54 @@
+Leave-one-recording-out evaluation
+
+=== 3-class (empty/human/cat)  (balanced-accuracy chance level = 0.33) ===
+  cells, drop gates 0-1 (train_baseline)   rf      bal.acc 0.502  macroF1 0.466  recall empty=0.69 human=0.68 cat=0.14
+  physics (88 features)                    rf      bal.acc 0.520  macroF1 0.495  recall empty=0.65 human=0.68 cat=0.22
+
+=== empty vs occupied  (balanced-accuracy chance level = 0.50) ===
+  cells, drop gates 0-1 (train_baseline)   rf      bal.acc 0.673  macroF1 0.668  recall empty=0.67 occupied=0.68
+  physics (88 features)                    rf      bal.acc 0.687  macroF1 0.674  recall empty=0.63 occupied=0.75
+
+=== cat vs human  (balanced-accuracy chance level = 0.50) ===
+  cells, drop gates 0-1 (train_baseline)   rf      bal.acc 0.600  macroF1 0.587  recall human=0.71 cat=0.49
+  physics (88 features)                    rf      bal.acc 0.594  macroF1 0.579  recall human=0.72 cat=0.47
+
+--- BEST for 3-class (empty/human/cat): physics (88 features) + rf  (balanced accuracy 0.520)
+              precision    recall  f1-score   support
+
+       empty       0.78      0.65      0.71       371
+       human       0.48      0.68      0.56       114
+         cat       0.21      0.22      0.21       141
+
+    accuracy                           0.56       626
+   macro avg       0.49      0.52      0.50       626
+weighted avg       0.59      0.56      0.57       626
+confusion matrix (rows = true, cols = predicted), order = empty, human, cat
+[[243  40  88]
+ [  6  78  30]
+ [ 64  46  31]]
+
+--- BEST for empty vs occupied: physics (88 features) + rf  (balanced accuracy 0.687)
+              precision    recall  f1-score   support
+
+       empty       0.78      0.63      0.70       371
+    occupied       0.58      0.75      0.65       255
+
+    accuracy                           0.68       626
+   macro avg       0.68      0.69      0.67       626
+weighted avg       0.70      0.68      0.68       626
+confusion matrix (rows = true, cols = predicted), order = empty, occupied
+[[233 138]
+ [ 65 190]]
+
+--- BEST for cat vs human: cells, drop gates 0-1 (train_baseline) + rf  (balanced accuracy 0.600)
+              precision    recall  f1-score   support
+
+       human       0.53      0.71      0.61       114
+         cat       0.68      0.49      0.57       141
+
+    accuracy                           0.59       255
+   macro avg       0.60      0.60      0.59       255
+weighted avg       0.61      0.59      0.59       255
+confusion matrix (rows = true, cols = predicted), order = human, cat
+[[81 33]
+ [72 69]]

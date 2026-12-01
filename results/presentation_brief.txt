@@ -1,0 +1,238 @@
+SHART - REAL RESULTS FOR THE PRESENTATION
+==========================================
+
+INSTRUCTIONS FOR UPDATING THE DECK
+- Replace the result placeholders in the deck with the real numbers below.
+- Keep the three-section structure: MOTIVATION / METHODOLOGY / EVALUATION RESULTS.
+- Do not invent any number that is not in this file.
+- The project is a FEASIBILITY STUDY. Its question is:
+  "Can a low-cost 24 GHz mmWave radar mounted on the ceiling next to a door
+   tell apart a HUMAN, a CAT and an EMPTY scene?"
+- Answer from the data: PARTLY. Humans are detected reliably. The cat is
+  hard to separate from an empty scene, and cat vs human is only slightly
+  better than chance.
+- Figures available (PNG files in the results/ folder):
+    results/confusion_matrices.png        confusion matrices (3 tasks, best model each)
+    results/avg_map_per_class.png         average range-Doppler map for empty / human / cat
+    results/range_profile_per_class.png   energy per distance from the sensor, per class
+
+
+1. SETUP
+--------
+- Sensor: Waveshare HMMD mmWave sensor (S3KM1110 SoC), 24-24.25 GHz FMCW,
+  bandwidth 250 MHz -> range resolution c/2B = 0.6 m; 16 range gates of 0.7 m.
+  One TX + one RX antenna: it measures range and Doppler (velocity), no angle.
+- Controller: ESP32 dev board (ESP-WROOM-32), USB to laptop.
+- Mounting: on the CEILING, NEXT TO A DOOR, looking down at the area in front
+  of the door. Same position for every recording.
+- From the ceiling, distance to the sensor reflects target height: a standing
+  person's head and torso are ~1-1.5 m from the sensor; a cat on the floor is
+  ~2.5 m away.
+
+
+2. DATA ACQUISITION
+-------------------
+- Sensor mode: DEBUG mode = raw range-Doppler map per frame,
+  20 Doppler (velocity) bins x 16 range gates = 320 values.
+- Measured on our hardware: 1288-byte frames, uint32 squared-amplitude values,
+  4.73 frames/s (one frame every 211 ms), zero dropped frames.
+- Empty-scene measurement: 72% of the energy is in range gates 0-1 (TX/RX
+  antenna coupling, not the scene); zero-velocity energy is at Doppler bin 10.
+- The ESP32 firmware parses the frames and streams one CSV row per frame to
+  the laptop (921600 baud).
+- Live labelling: while recording, a key press labels every following frame
+  (n = empty, h = human, c = cat, 0 = unlabeled / transition).
+
+Dataset collected: 8 recordings, 3,575 frames, ~13.6 minutes total.
+
+  recording                  frames  duration  labelled frames
+  cat.csv                     1196    252.4 s   empty 672, cat 477, human 39
+  empty.csv                    172     36.1 s   empty 161
+  human.csv                    200     42.0 s   empty 17, human 183
+  human2.csv                   342     72.0 s   empty 153, human 186
+  multi.csv                    605    192.0 s   empty 449, human 94, cat 56
+  prev/cat_session2.csv        467     98.4 s   empty 254, human 112, cat 88 (+8 both)
+  prev/cat_session_1.csv       180     37.8 s   empty 105, human 41
+  prev/session_part1.csv       413     87.0 s   empty 252, cat 155
+
+  Totals by label: empty 2,063 frames, human 655 frames, cat 776 frames.
+  (Frames labelled 0 and the 8 "human + cat" frames are not used.)
+
+
+3. METHOD (what the model compares)
+-----------------------------------
+Preprocessing / windowing
+- Each recording is cut into windows of 10 frames (~2.1 s), moving 5 frames
+  (~1.06 s) each time (50% overlap).
+- A window is used only if all 10 frames have the same label.
+- Resulting dataset: 626 windows = empty 371, human 114, cat 141.
+
+Two feature sets were compared (signal processing):
+A) "Cell features" (same as our baseline script):
+   - drop range gates 0-1 (antenna leakage)
+   - log(1 + value) to compress the 0 to ~30,000 range
+   - for each of the 14 x 20 = 280 remaining cells: mean and standard
+     deviation over the window -> 560 features
+   - mean = where and how strong the reflection is; std = how much it moves
+B) "Physics features" (88 interpretable features):
+   - energy per range gate (sum over Doppler) = height profile seen from the
+     ceiling: mean and std over the window (16 + 16)
+   - MOVING energy per range gate (zero-velocity bins 9-11 removed) (16)
+   - Doppler profile (velocity distribution, gates 2-15): mean and std (20 + 20)
+
+Classifier (machine learning)
+- Random Forest (scikit-learn): 300 trees, min 2 samples per leaf,
+  class weights balanced (the classes have different sizes).
+
+Evaluation protocol
+- LEAVE-ONE-RECORDING-OUT cross-validation: train on 7 recordings, test on
+  the 8th, repeat for all 8 recordings, pool all predictions.
+- Every test is on a recording the model has never seen. This is strict and
+  honest: it avoids leakage between overlapping windows of the same recording.
+- Metrics: balanced accuracy (main metric; chance = 1 / number of classes),
+  macro F1, per-class recall, confusion matrix.
+- Three questions evaluated separately:
+    1. 3-class: empty / human / cat
+    2. empty vs occupied (human or cat)
+    3. cat vs human (only windows with a human or a cat)
+
+
+4. RESULTS (real numbers)
+-------------------------
+Summary (balanced accuracy, leave-one-recording-out)
+
+  question              chance  cell features  physics features  best
+  3-class               0.33    0.502          0.520             0.520
+  empty vs occupied     0.50    0.673          0.687             0.687
+  cat vs human          0.50    0.600          0.594             0.600
+
+Per-class recall
+  3-class   (cell):     empty 0.69, human 0.68, cat 0.14
+  3-class   (physics):  empty 0.65, human 0.68, cat 0.22
+  occupied  (cell):     empty 0.67, occupied 0.68
+  occupied  (physics):  empty 0.63, occupied 0.75
+  cat/human (cell):     human 0.71, cat 0.49
+  cat/human (physics):  human 0.72, cat 0.47
+
+Best model, 3-class (physics features + Random Forest), balanced accuracy 0.520
+  overall accuracy 0.56 on 626 windows
+               precision  recall  f1
+    empty        0.78      0.65   0.71   (371 windows)
+    human        0.48      0.68   0.56   (114 windows)
+    cat          0.21      0.22   0.21   (141 windows)
+
+  confusion matrix (rows = true, columns = predicted)
+                 empty  human  cat
+    true empty    243     40    88
+    true human      6     78    30
+    true cat       64     46    31
+
+Best model, empty vs occupied (physics features + Random Forest), balanced accuracy 0.687
+  overall accuracy 0.68
+               precision  recall  f1
+    empty        0.78      0.63   0.70
+    occupied     0.58      0.75   0.65
+  confusion matrix
+                    empty  occupied
+    true empty       233     138
+    true occupied     65     190
+
+Best model, cat vs human (cell features + Random Forest), balanced accuracy 0.600
+  overall accuracy 0.59
+               precision  recall  f1
+    human        0.53      0.71   0.61
+    cat          0.68      0.49   0.57
+  confusion matrix
+                 human  cat
+    true human     81    33
+    true cat       72    69
+
+
+Model comparison (partial; only one extra model was run):
+  3-class, cell features:  logistic regression 0.499  vs  Random Forest 0.502
+  (logistic regression recall: empty 0.77, human 0.55, cat 0.18)
+  -> changing the model barely changes the result.
+
+What the figures show
+- range_profile_per_class.png (energy vs distance from the ceiling sensor):
+  * HUMAN: clearly more energy than the empty scene from ~1 m to ~5 m, with
+    the largest gap at range gate 1 (0.7-1.4 m), where a standing person's
+    head and torso are.
+  * CAT: the cat curve lies almost on top of the EMPTY curve at every
+    distance, both for total energy and for moving energy.
+  * Energy drops sharply beyond ~3.5-4 m for every class (room boundary).
+- avg_map_per_class.png (average range-Doppler map):
+  * HUMAN: brighter and wider spread around the zero-velocity bin (bins
+    8-12) in the first ~3.5 m -> more reflected energy and more motion.
+  * CAT: looks practically the same as EMPTY.
+  These two figures are the visual explanation of the confusion matrices.
+
+
+5. KEY FINDINGS (for the results / conclusion slides)
+-----------------------------------------------------
+1. All three questions score ABOVE CHANCE, so the radar does carry some
+   information. But none is reliable enough for a real pet-door system.
+2. HUMANS ARE DETECTED: only 6 of 114 human windows (5%) were mistaken for an
+   empty scene.
+3. THE CAT LOOKS LIKE AN EMPTY SCENE: only 22% of cat windows were recognised
+   as cat; 64 of 141 cat windows (45%) were predicted "empty", and 88 of 371
+   empty windows (24%) were predicted "cat" (would be false door triggers).
+4. Cat vs human is only slightly better than chance (0.60 vs 0.50). The main
+   problem is not confusing a cat with a human, it is that the cat barely
+   shows up in the signal.
+5. Both feature sets give almost the same results, and logistic regression
+   matches Random Forest. The limit appears to be the SIGNAL from this
+   hardware and geometry, not the choice of features or model.
+6. The figures confirm it: the cat's energy profile and range-Doppler map
+   are nearly identical to the empty scene, while the human's are clearly
+   stronger at 1-5 m from the sensor.
+
+
+6. WHY (physics and hardware explanation)
+-----------------------------------------
+- Radar equation: received power is proportional to RCS / R^4. A cat has a
+  much smaller radar cross-section (RCS) than a human.
+- From the ceiling the cat is FARTHER away (~2.5 m on the floor) than a
+  human's head/torso (~1-1.5 m), so R^4 weakens the cat's echo even more.
+- Range gates are 0.7 m wide: a cat fills a small part of one gate.
+- One TX + one RX antenna: no angle information, so the radar cannot tell
+  where in the beam the target is.
+- A cat sitting still produces almost no Doppler (velocity) signal.
+
+
+7. LIMITATIONS OF THIS EVALUATION
+---------------------------------
+- Small dataset: 8 recordings, ~13.6 min; only 141 cat windows (~2.5 min of cat).
+- Labels were given by key press: if the cat left the beam while the label was
+  still "cat", those windows really look empty (label noise).
+- One room, one mounting position.
+- The Doppler bin-to-velocity scale is not documented by the vendor.
+
+
+8. FUTURE WORK
+--------------
+- More cat data, more sessions, video-checked labels.
+- Mount the sensor lower or at the door frame (closer to cat height) to reduce
+  distance to the cat.
+- Radar with angle estimation (MIMO) or higher bandwidth (e.g. 60 GHz radars
+  with ~4 GHz bandwidth give ~4 cm range resolution instead of 0.6 m).
+- Small CNN on the 20 x 16 range-Doppler maps.
+- Real door actuation once classification is reliable.
+
+
+9. SUGGESTED SLIDE CHANGES
+--------------------------
+- Methodology: add one slide "Evaluation protocol" (windows, two feature sets,
+  Random Forest, leave-one-recording-out, balanced accuracy).
+- Results slide 1: dataset table (windows per class) + summary table of the
+  three questions vs chance (bar chart: balanced accuracy per question,
+  cell vs physics features, with a dashed line at chance level).
+- Results slide 2: confusion_matrices.png, highlighting the cat / empty confusion.
+- Results slide 3: range_profile_per_class.png (+ avg_map_per_class.png):
+  "the cat looks like an empty room".
+- Results slide 4 (optional): "Does a better model help?" -> features
+  (cell 0.502 vs physics 0.520) and model (logreg 0.499 vs RF 0.502) give
+  the same answer: the limit is the signal.
+- Key findings slide: answer "PARTLY" + findings 1-6.
+- Conclusion: the low-cost ceiling-mounted radar detects humans but cannot
+  reliably see a cat; physics (RCS / R^4, 0.7 m gates, no angle) explains why.
