@@ -88,10 +88,22 @@ def read_key(timeout):
             raise KeyboardInterrupt
         return ch.lower()               # works with Caps Lock on, too
 
-    r, _, _ = select.select([sys.stdin], [], [], timeout)
+    # Read the fd directly instead of sys.stdin.read(). sys.stdin is buffered,
+    # so a single read() there can pull several bytes off the tty into Python's
+    # internal buffer, where select() -- which only watches the kernel fd --
+    # cannot see them. Typing two keys faster than the poll interval would then
+    # silently lose the second one and desync your labels from the data.
+    fd = sys.stdin.fileno()
+    r, _, _ = select.select([fd], [], [], timeout)
     if not r:
         return None
-    return sys.stdin.read(1).lower()
+    try:
+        data = os.read(fd, 1)
+    except OSError:
+        return None
+    if not data:
+        return None
+    return data.decode("utf-8", "replace").lower()
 
 
 # --------------------------------------------------------------------------- #
@@ -108,23 +120,39 @@ def parse_schema(line):
     return dict(kv.split("=", 1) for kv in m.group(1).split() if "=" in kv)
 
 
+DOP_BINS = 20
+RNG_GATES = 16
+
+
+def _debug_names(dop, rng):
+    return (["ts_us", "frame", "label"]
+            + [f"d{d}g{g}" for d in range(dop) for g in range(rng)])
+
+
+def _report_names(gates):
+    return (["ts_us", "frame", "label", "presence", "dist_cm"]
+            + [f"e{g:02d}" for g in range(gates)])
+
+
 def columns_for(schema, nfields):
     """Return a column-name list matching the firmware's data row order."""
     mode = (schema or {}).get("mode")
 
     if mode == "debug":
-        dop = int(schema.get("dop", 20))
-        rng = int(schema.get("rng", 16))
-        names = ["ts_us", "frame", "label"]
-        names += [f"d{d}g{g}" for d in range(dop) for g in range(rng)]
+        names = _debug_names(int(schema.get("dop", DOP_BINS)),
+                             int(schema.get("rng", RNG_GATES)))
     elif mode == "report":
-        gates = int(schema.get("gates", 16))
-        names = ["ts_us", "frame", "label", "presence", "dist_cm"]
-        names += [f"e{g:02d}" for g in range(gates)]
+        names = _report_names(int(schema.get("gates", RNG_GATES)))
+    elif nfields == 3 + DOP_BINS * RNG_GATES:
+        # No #SCHEMA line: the capture was attached after the firmware had already
+        # booted. The field count alone identifies the mode, because the geometry
+        # of this sensor is fixed.
+        names = _debug_names(DOP_BINS, RNG_GATES)
+    elif nfields == 5 + RNG_GATES:
+        names = _report_names(RNG_GATES)
     else:
-        # Unknown / mid-stream start: fall back to generic names.
-        names = ["ts_us", "frame", "label"]
-        names += [f"c{i:03d}" for i in range(max(0, nfields - 3))]
+        names = (["ts_us", "frame", "label"]
+                 + [f"c{i:03d}" for i in range(max(0, nfields - 3))])
 
     if len(names) != nfields:
         # Tolerate a mismatch rather than crashing a long capture.
@@ -367,6 +395,12 @@ def main():
                     continue
 
                 if writer is None or rollover_pending:
+                    if schema is None:
+                        log("[warn] no #SCHEMA line seen (capture attached after the board "
+                            "had already booted). Inferring the layout from the field "
+                            "count; column names will still be correct. To guarantee "
+                            "a schema line, use --reset or press 'd' right after "
+                            "connecting.")
                     open_writer(columns_for(schema, len(fields)))
                     rollover_pending = False
                     epoch_anchor = None

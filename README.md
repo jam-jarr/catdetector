@@ -14,6 +14,7 @@ streamed to the PC as CSV with timestamps and live labels.
 |---|---|
 | `hmmd_doppler_logger/hmmd_doppler_logger.ino` | ESP32 firmware: drives the radar mode, parses frames, streams CSV over USB |
 | `tools/capture.py` | Host capture: builds a real CSV header, adds absolute `epoch_us`, relays label keystrokes |
+| `tools/sanity_check.py` | Visual + numeric sanity check of a capture (stdlib-only core) |
 | `tools/train_baseline.py` | Sanity-gate classifier — proves the data is separable before you build the real model |
 | `tools/test_capture.py` | Offline self-test for the capture pipeline (stubbed serial, no hardware) |
 | `tools/requirements.txt` | `pyserial`, `numpy`, `scikit-learn` |
@@ -232,11 +233,112 @@ frame.
 
 ---
 
-## 7. Training a baseline
+## 7. Sanity-checking a capture
+
+Run this **before** any modelling. It answers "is this real radar data that lines up
+with my labels?" in about a second.
 
 ```bash
-python3 tools/train_baseline.py captures/*.csv --window 10 --model logreg
+python3 tools/sanity_check.py tools/captures/cat_session.csv
+python3 tools/sanity_check.py tools/captures/*.csv --plot out.png
 ```
+
+The numeric report is **stdlib-only** — no numpy, matplotlib or scikit-learn needed. The
+plots and the classifier check activate automatically if those are installed.
+
+### What it checks
+
+| # | Check | What a failure means |
+|---|---|---|
+| 1 | Timing, dropped frames, duplicate files | USB stalls, overruns, or the same file passed twice |
+| 2 | Value range and dynamic range | Wrong cell type (`f32` vs `u32`), dead input, saturation |
+| 3 | Range profile | No decay ⇒ mirror/multipath; no local bump ⇒ no target |
+| 4 | Doppler profile | Peak at an edge bin ⇒ axis isn't fftshift'ed |
+| 5 | Lag-1 temporal correlation | ~0 ⇒ you are recording noise, not measurements |
+| 6 | Per-gate Cohen's *d* between labels | <0.2 on every gate ⇒ labels don't separate |
+| 7 | Logistic regression, real vs shuffled labels | real ≈ null ⇒ **no signal**, stop and re-record |
+
+Check 7 is the decisive one. It trains on single frames with a 5-fold split, then repeats
+with the labels randomly permuted; the permuted score is your null. If the real score is
+not clearly above it, there is nothing to learn and more model capacity will not help.
+
+### Reading the ASCII heatmap
+
+```
+     0000000000111111111122222222223333333333444444444455555555556666666666777777
+   g00 |#*#####%@*#############%@#######%%*#######################%%############%###|
+   g01 |++**+##%@***+*++++++***%@##*+%%@@%%#*+*+++++++*++++++++++*+#@%#%%%##*++**#%#++|
+   g02 |.----*###+==-::..:-----*%+#++#*####%+=: ..............-**%##*###*%*-=*##++==|
+   ...
+      label timeline:
+      ??????????????................HHHHHHH..................HHHHHHHHHHH..........
+```
+
+Rows are range gates, columns are time. Vertical structure (a band that turns on and off)
+is signal; uniform speckle is noise. The label timeline underneath is the thing to line
+it up against — a bright stretch in `g02`/`g03` that coincides with `HHHHHHH` is exactly
+what you want to see.
+
+`--plot out.png` writes the same thing as a proper figure: range-vs-time heatmap, mean
+range profile per label, Doppler×range image, Doppler profile, a PCA scatter of frames
+coloured by label (this is your "clusters" view), and the per-gate *d* bars.
+
+The PCA panel is the quickest answer to "do clusters exist?" — if the coloured blobs
+overlap completely, no classifier will separate them.
+
+### Note on duplicate captures
+
+`capture.py` writes `name.csv` and rolls to `name_1.csv`, `name_2.csv`… if the firmware
+mode changes mid-capture. If two files are byte-identical you probably copied one; the
+checker detects that, skips the duplicate, and warns, because passing both to
+`train_baseline.py` would double-count every row.
+
+---
+
+## 8. Training a baseline
+
+```bash
+# 1. check the inputs resolve, de-duplicate and are compatible (no numpy needed)
+python3 tools/train_baseline.py 'tools/captures/*.csv' --list-inputs
+
+# 2. train, holding out whole label runs
+python3 tools/train_baseline.py 'tools/captures/*.csv' --cv run
+```
+
+Multiple input files are supported and encouraged: pass as many as you like (or a
+quoted glob). Files are de-duplicated by content hash, and the script refuses to mix
+captures with differing cell counts (e.g. debug-mode and report-mode). Group ids are
+offset per file, so a label run never merges across two sessions.
+
+`--list-inputs` prints rows, cell count and label totals per file, and flags any file
+whose timestamps jump backwards — that means it is a concatenation of several sessions
+and should be split back apart, because a run-based split cannot separate the sessions
+inside it.
+
+### Two-class mode: `--binary-cat`
+
+```bash
+python3 tools/train_baseline.py 'tools/captures/*.csv' --binary-cat
+```
+
+Collapses the problem to "is a cat present":
+
+| Raw label | Becomes |
+|---|---|
+| 3 `cat`, 4 `human+cat` | **1 = `cat`** |
+| 1 `empty`, 2 `human`, 5 `other` | **0 = `not-cat`** |
+| 0 `unlabeled` | dropped, as always |
+
+This stops the model spending capacity distinguishing *empty* from *human* — which is
+not the question — and pools every non-cat capture into one class.
+
+**Watch the baseline, not the accuracy.** On the current captures the pool is
+533 cat vs 1954 not-cat windows, so always answering "not-cat" already scores
+**78.6%**. The script therefore prints **balanced accuracy** (macro-averaged recall)
+directly under the raw figure; that is the number to compare against the trivial
+baseline. Folds coming from `empty.csv` / `human.csv` / `human2.csv` contain only the
+negative class, so they measure the false-positive rate alone and drag pooled accuracy
+towards the majority class.
 
 Per 10-frame window it computes temporal **mean** and **std** per cell → features, then
 trains a logistic regression with a **time-ordered** split. At the measured 4.73 Hz a
@@ -259,7 +361,7 @@ Offline annotation by timestamp (no live labelling) is supported — pass
 
 ---
 
-## 8. Known unknowns — status
+## 9. Known unknowns — status
 
 Resolved against hardware: **(1) cell type** is `uint32`, **(2) debug frame rate** is
 4.73 Hz.
@@ -283,17 +385,18 @@ Still open, treat as measurement tasks rather than bugs:
 
 ---
 
-## 9. Suggested next steps
+## 10. Suggested next steps
 
 1. ~~Confirm framing~~ — done: 1288 B, `sync=0`, cells are `uint32` (§3).
-2. **Confirm the DC bin** with the toward/away walk in §3. Do this before any feature
-   engineering that involves velocity.
-3. Record the empty-room baseline at the **final mounting height** — gates 0–1 behave
+2. **Sanity-check every session** with `sanity_check.py` (§7) before trusting it.
+3. **Confirm the DC bin** with the toward/away walk in §3 — before any velocity feature.
+4. Record the empty-room baseline at the **final mounting height**; gates 0–1 behave
    differently once the antenna has a real look-down geometry instead of a desk.
-4. Do a known-speed walk to calibrate the Doppler axis in m/s.
-5. Record the scenario matrix in §4 with live labels.
-6. Run `train_baseline.py`. If separable → move on to a small CNN over the 20×16 grid
-   (the 2-D structure is exactly what a CNN is good at, and it is small enough for
-   on-device inference later if you want it).
-7. If *not* separable, the amplitude-only ceiling has been reached and the remaining
+5. Record the missing classes — there is no cat data yet, so nothing about the actual
+   problem can be concluded until there is.
+6. Do a known-speed walk to calibrate the Doppler axis in m/s.
+7. Record the scenario matrix in §4 with live labels, several separate runs per class.
+8. Run `train_baseline.py --cv run`. If separable → a small CNN over the 20×16 grid
+   (the 2-D structure suits a CNN, and it stays small enough for on-device inference).
+9. If *not* separable, the amplitude-only ceiling has been reached and the remaining
    lever is geometry (mounting height / look-down angle), not signal processing.

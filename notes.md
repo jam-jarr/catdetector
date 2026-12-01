@@ -1,0 +1,19 @@
+# Notes for presentation/report
+
+## Problems and Solutions
+
+### Radar only output range and "detection state"
+
+With only this data we can't do any signal processing or detect motion via phase shifts.
+
+Solved this by putting the radar into debug mode, which allowed us to inspect raw doppler radar data.
+
+With this we can do signal processing and run our own classifiers on labelled data.
+
+### Getting good data is hard
+
+Trying to control where a cat is is difficult, very difficult
+
+We used treats and a can of tuna hit with a spoon to try to lure her over to the sensor and had someone else labelling the data in real time.
+
+A python script listened for keystrokes in a TTY and send data to the firmware on the ESP32 to label the CSV data.

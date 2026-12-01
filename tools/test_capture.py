@@ -12,6 +12,7 @@ and rollover logic.
 
 import csv
 import os
+import select
 import sys
 import tempfile
 import types
@@ -148,7 +149,56 @@ def main():
     print("  4. ts reset: epoch re-anchored, no 50 s discontinuity  OK")
     ok += 1
 
-    print(f"\n{ok}/4 tests passed  ({tmp})")
+    # --- 5. keystroke relay must not drop fast keypresses -----------------
+    # A buffered read on sys.stdin can swallow several tty bytes into Python's
+    # buffer, where select() -- which watches only the kernel fd -- cannot see
+    # them. This reproduces that failure and then checks read_key() avoids it.
+    if not capture.IS_WINDOWS:
+        import pty
+        import tty
+
+        master, slave = pty.openpty()
+        tty.setcbreak(slave)                      # same mode Cbreak() applies
+        buffered = os.fdopen(os.dup(slave), "r", errors="replace")
+
+        os.write(master, b"cn")
+        r, _, _ = select.select([slave], [], [], 0.5)
+        got_old = buffered.read(1) if r else None
+        r, _, _ = select.select([slave], [], [], 0.2)
+        got_old_2 = buffered.read(1) if r else None
+        buffered.close()
+        assert (got_old, got_old_2) == ("c", None), (
+            "expected the old buffered approach to lose the second key, "
+            f"got {(got_old, got_old_2)!r}")
+
+        class _Shim:
+            def __init__(self, fd):
+                self._fd = fd
+
+            def isatty(self):
+                return True
+
+            def fileno(self):
+                return self._fd
+
+        os.write(master, b"hn")
+        saved_stdin = sys.stdin
+        sys.stdin = _Shim(slave)
+        try:
+            new_keys = (capture.read_key(0.5), capture.read_key(0.5))
+        finally:
+            sys.stdin = saved_stdin
+            os.close(master)
+            os.close(slave)
+
+        assert new_keys == ("h", "n"), f"lost a keystroke: {new_keys!r}"
+        print("  5. keystroke relay: both keys delivered (old path lost one)  OK")
+        ok += 1
+    else:
+        print("  5. keystroke relay: skipped (Windows path)")
+
+    total = 5
+    print(f"\n{ok}/{total} tests passed  ({tmp})")
 
 
 if __name__ == "__main__":
