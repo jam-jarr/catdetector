@@ -15,6 +15,9 @@ streamed to the PC as CSV with timestamps and live labels.
 | `hmmd_doppler_logger/hmmd_doppler_logger.ino` | ESP32 firmware: drives the radar mode, parses frames, streams CSV over USB |
 | `tools/capture.py` | Host capture: builds a real CSV header, adds absolute `epoch_us`, relays label keystrokes |
 | `tools/sanity_check.py` | Visual + numeric sanity check of a capture (stdlib-only core) |
+| `tools/radar_features.py` | Radar DSP: clutter cancellation, Doppler/range physics features (stdlib-only) |
+| `tools/benchmark.py` | Feature-family x model x CV benchmark matrix, with bootstrap CIs |
+| `tools/train_logreg_colab.py` | Deep logreg run for Colab: nested grid, OOF probabilities, block aggregation, learning curve, model export |
 | `tools/train_baseline.py` | Sanity-gate classifier — proves the data is separable before you build the real model |
 | `tools/test_capture.py` | Offline self-test for the capture pipeline (stubbed serial, no hardware) |
 | `tools/requirements.txt` | `pyserial`, `numpy`, `scikit-learn` |
@@ -361,7 +364,74 @@ Offline annotation by timestamp (no live labelling) is supported — pass
 
 ---
 
-## 9. Known unknowns — status
+## 9. Benchmark: DSP features vs raw cells
+
+`train_baseline.py` feeds 640 raw features to a model. With ~500 windows that is the
+wrong trade: more parameters than evidence. `radar_features.py` does the radar signal
+processing explicitly so the model can be small and interpretable.
+
+```bash
+python3 tools/radar_features.py tools/captures/multi.csv        # inspect the DSP
+python3 tools/benchmark.py 'tools/captures/*.csv' --tasks cat_all cat_empty cat_human
+```
+
+### Pipeline (`radar_features.py`, stdlib only)
+
+| Stage | What it does | Why |
+|---|---|---|
+| Clutter background | per-(gate,Doppler) **median over a session** (MTI reference) | static clutter is in every frame; intermittent targets are not |
+| MTI subtraction | `M = max(P − B, 0)` | removes the static reflector at gate 3 and coupling drift |
+| Coupling normalisation | divide the frame by gates 0–1 energy | cancels TX/gain/session drift instead of discarding it |
+| DC split | bins 9–11 = static (breathing), rest = dynamic (motion) | separate "sitting still" from "walking" |
+| Physics descriptors | 16 per-frame features | see below |
+
+The 16 per-frame features: `motion_log`, `static_log`, `static_dyn_ratio`,
+`range_centroid`, `range_spread`, `range_peak_gate`, `range_entropy`,
+`doppler_centroid`, `doppler_spread`, `doppler_skew`, `doppler_entropy`,
+`doppler_asymmetry`, `limb_body_ratio`, `cfar_snr`, `active_cells`, `total_log`.
+
+Window statistics (mean / std / max plus burst fraction and lag-1 autocorrelation)
+turn those into 50 features.
+
+### Feature families (`benchmark.py`)
+
+| ID | Contents | Dims |
+|---|---|---|
+| `f0` | raw cells, window mean+std | 640 |
+| `f1` | coupling-normalised cells | 640 |
+| `f2` | MTI clutter-cancelled cells | 640 |
+| `f3` | physics descriptors, mean+std | 32 |
+| `f4` | physics + temporal statistics | 50 |
+
+Models: `logreg`, `gbm`, `svm` (RBF), `rf`. CV: `--cv loro` (default) or `loso`.
+Metric is **balanced accuracy** with a **GROUP bootstrap CI** — resampling whole runs,
+because windows inside a run are correlated and resampling rows would fake precision.
+
+### How to read the result
+
+- Compare rows **within** a table, never across tasks.
+- **Overlapping CIs mean no difference.** Do not rank models inside the noise.
+- If `f3` (32 dims) matches `f0` (640 dims), the DSP is doing the work and the model can
+  stay small, fast and explainable — that is the headline result for a report.
+- `cat_all` is the product metric. `cat_human` is the easy one (one feature already gets
+  ~83 % balanced accuracy), so a good `cat_human` number does not mean cat detection works.
+
+### Which features separate what (measured, n≈600)
+
+| Feature | cat vs human | Note |
+|---|---|---|
+| `doppler_spread` | \|d\| = 1.28 | replicates in 2 sessions, same sign |
+| `doppler_entropy` | \|d\| = 1.06 | |
+| `active_cells` | \|d\| = 0.86 | also differs cat vs **empty** (34.8 vs 18.2) |
+| `limb_body_ratio` | \|d\| = 0.67 | gait descriptor |
+
+Caveat: `doppler_spread` barely separates cat from **empty** (5.35 vs 5.38) — it is a
+*human* discriminator. That is exactly why `cat_all`/`cat_empty` are the metrics that
+matter.
+
+---
+
+## 10. Known unknowns — status
 
 Resolved against hardware: **(1) cell type** is `uint32`, **(2) debug frame rate** is
 4.73 Hz.
@@ -385,7 +455,7 @@ Still open, treat as measurement tasks rather than bugs:
 
 ---
 
-## 10. Suggested next steps
+## 11. Suggested next steps
 
 1. ~~Confirm framing~~ — done: 1288 B, `sync=0`, cells are `uint32` (§3).
 2. **Sanity-check every session** with `sanity_check.py` (§7) before trusting it.
