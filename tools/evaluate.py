@@ -8,7 +8,8 @@ Differences from train_baseline.py (which is kept as the quick sanity check):
     whole recording file the model never saw (no leakage between overlapping
     windows, every class present in training)
   * compares several feature sets and models
-  * answers three questions: 3-class, empty vs occupied, cat vs human
+  * answers four questions: 3-class (empty/human/cat), empty vs occupied
+    (human + cat merged), empty vs human, cat vs not-cat (empty + human merged)
   * saves plots and a summary for the report/slides in results/
 
 Usage (from the catdetector folder):
@@ -256,17 +257,20 @@ def main():
 
     tasks = {
         "3-class (empty/human/cat)": np.ones_like(y, dtype=bool),
-        "empty vs occupied": np.ones_like(y, dtype=bool),
-        "cat vs human": (y == 2) | (y == 3),
+        "empty vs occupied (human + cat)": np.ones_like(y, dtype=bool),
+        "empty vs human": (y == 1) | (y == 2),
+        "cat vs not-cat (empty + human)": np.ones_like(y, dtype=bool),
     }
+    names = {1: "empty", 2: "human", 3: "cat", 8: "not-cat", 9: "occupied"}
 
     lines = []
     best = {}
     for task, mask in tasks.items():
         yt = y[mask].copy()
-        if task == "empty vs occupied":
-            yt = np.where(yt == 1, 1, 9)                 # 9 = occupied
-        names = {1: "empty", 2: "human", 3: "cat", 9: "occupied"}
+        if task.startswith("empty vs occupied"):
+            yt = np.where(yt == 1, 1, 9)                 # 9 = occupied (human or cat)
+        elif task.startswith("cat vs not-cat"):
+            yt = np.where(yt == 3, 3, 8)                 # 8 = not-cat (empty or human)
         chance = 1 / len(np.unique(yt))
         header = f"\n=== {task}  (balanced-accuracy chance level = {chance:.2f}) ==="
         print(header)
@@ -287,7 +291,6 @@ def main():
     # detailed report for the best configuration of each task
     cms = []
     for task, (bacc, fname, mname, yt, pred) in best.items():
-        names = {1: "empty", 2: "human", 3: "cat", 9: "occupied"}
         classes = list(np.unique(yt))
         block = (f"\n--- BEST for {task}: {fname} + {mname}  (balanced accuracy {bacc:.3f})\n"
                  + classification_report(yt, pred, labels=classes,

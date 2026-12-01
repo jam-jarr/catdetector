@@ -6,7 +6,7 @@ All of it is done by one script, **`tools/evaluate.py`**:
 
 ```
 python tools/evaluate.py          # default (quick): Random Forest, 2 feature sets
-python tools/evaluate.py --full   # all 4 feature sets x 4 models (slow)
+python tools/evaluate.py --full   # all 4 feature sets x 4 models (slow, ~45+ min)
 ```
 
 ---
@@ -17,7 +17,7 @@ The project is a feasibility study. The evaluation answers one question:
 
 > Can the HMMD 24 GHz radar, mounted on the ceiling next to a door, tell apart an **EMPTY** scene, a **HUMAN** and a **CAT**?
 
-That question is split into three separate tasks (Section 6), because "can it detect that someone is there?" and "can it tell who it is?" can have very different answers.
+That question is split into four separate tasks (Section 6). "Can it tell all three apart?", "is anyone there?", "can it see a person?" and "is it the cat?" can have very different answers.
 
 ---
 
@@ -82,12 +82,14 @@ All energies use `log(1 + value)`.
 |---|---|---|---|
 | `rf` | Random Forest | 300 trees, min. 2 samples per leaf, balanced class weights | default and `--full` |
 | `logreg` | Logistic regression | features standardised, C = 0.1, balanced class weights | `--full` only |
-| `gboost` | Histogram gradient boosting | 200 iterations, learning rate 0.05, balanced class weights | `--full` only |
+| `gboost` | Histogram gradient boosting | 60 iterations, learning rate 0.1, max. 15 leaves per tree, balanced class weights | `--full` only |
 | `svm` | Support vector machine (RBF kernel) | features standardised, C = 1, balanced class weights | `--full` only |
 
 **Balanced class weights** make mistakes on small classes (cat, human) count as much as mistakes on the large class (empty).
 
-`evaluation_summary.txt` was produced with the **default run**: Random Forest × the two main feature sets (cell features with gates 0–1 dropped, and physics features).
+`results/evaluation_summary.txt` was produced with the **default run**: Random Forest × the two main feature sets (cell features with gates 0–1 dropped, and physics features), on the four tasks of Section 6.
+
+The **full run** (`--full`, all 4 feature sets × 4 models) is in `results/full/`, summarised in `results/full/FULL_COMPARISON.md`. It was run with an **earlier task list**: 3-class, empty vs occupied and cat vs human. It does **not** include *empty vs human* or *cat vs not-cat*.
 
 ---
 
@@ -105,12 +107,15 @@ The predictions from all 8 rounds are combined and scored together.
 - **Every class is in training.** Each class appears in several recordings, so each training set contains all classes. (The 70/30 split in `train_baseline.py` could leave a class only in the test set.)
 - **Closer to real use:** a deployed system always meets new sessions it was not trained on.
 
-### The three tasks
-| Task | Windows used | Classes |
-|---|---|---|
-| **3-class** | all 626 | empty / human / cat |
-| **empty vs occupied** | all 626 | empty vs occupied (human and cat merged) |
-| **cat vs human** | 255 (human + cat only) | human / cat |
+### The four tasks
+| Task | Windows used | Classes | Question it answers |
+|---|---|---|---|
+| **3-class** | all 626 | empty / human / cat | Can it tell all three apart? |
+| **empty vs occupied** | all 626 | empty vs occupied (human and cat merged) | Is anyone there? |
+| **empty vs human** | 485 (empty + human only) | empty / human | Can it see a person? |
+| **cat vs not-cat** | all 626 | cat vs not-cat (empty and human merged) | Is it the cat? This is the question a pet door needs. |
+
+In the merged tasks the classes are unbalanced: *empty vs occupied* has 371 empty and 255 occupied windows, and *cat vs not-cat* has 141 cat and 485 not-cat windows. Plain accuracy is then misleading. For example, always answering "not-cat" would already score 77% accuracy. **Balanced accuracy** is the metric to read.
 
 ---
 
@@ -134,10 +139,12 @@ The predictions from all 8 rounds are combined and scored together.
 
 | File | Content |
 |---|---|
-| `results/evaluation_summary.txt` | All scores and the best-configuration reports |
-| `results/confusion_matrices.png` | Confusion matrices of the best configuration of each task |
+| `results/evaluation_summary.txt` | All scores and the best-configuration reports for the four tasks |
+| `results/confusion_matrices.png` | Confusion matrices of the best configuration of each of the four tasks |
 | `results/avg_map_per_class.png` | Average range-Doppler map (log scale) for empty, human and cat |
 | `results/range_profile_per_class.png` | Energy per distance from the sensor for each class (mean ± std): all velocities, and moving energy only |
+| `results/presentation_brief.txt` | The results written up for the presentation |
+| `results/full/` | Output of the full run (`--full`, earlier task list) and its write-up `FULL_COMPARISON.md` |
 
 ---
 
